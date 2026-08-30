@@ -1,0 +1,79 @@
+# Perfect World 1.7.2 Server - Docker Compose
+# Usage:
+#   cd docker/
+#   docker compose up -d
+#
+# To set yourself as GM (after registering your account in-game):
+#   docker compose exec pw-server mysql -h mysql -u root -p3444 pw -e "SELECT userid FROM user WHERE name='YOUR_USERNAME'"
+#   docker compose exec pw-server mysql -h mysql -u root -p3444 pw -e "CALL addGM(<userid>, 1)"
+#
+# Or set GM_USER env var before first run (user must already exist in DB):
+#   GM_USER=yourusername docker compose up -d
+
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: pw-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: "3444"
+      MYSQL_DATABASE: "pw"
+      MYSQL_USER: "root"
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      # Auto-import the PW schema on first run
+      - ../sql/pw.sql:/docker-entrypoint-initdb.d/pw.sql:ro
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-p3444"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  pw-server:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: pw-server
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      # MySQL connection (matches gauthd/gamesys.conf [GMysqlClient])
+      MYSQL_HOST: "mysql"
+      MYSQL_PORT: "3306"
+      MYSQL_USER: "root"
+      MYSQL_PASS: "3444"
+      MYSQL_DB: "pw"
+      # GM setup - set to your in-game username AFTER registering via client
+      # The entrypoint will grant GM privileges if the user exists in DB
+      GM_USER: "${GM_USER:-}"
+      # Class mask: 8671 = pre-Tideborn only (disables ASN,GENIE,SHADOW,FAIRY,SHOOTER,MONKY)
+      # Set to 32767 for all classes, or custom bitmask
+      CLASS_MASK: "${CLASS_MASK:-8671}"
+    ports:
+      - "31001:31001"   # glinkd instance 1 (game connection)
+      - "31002:31002"   # glinkd instance 2
+      - "31003:31003"   # glinkd instance 3
+      - "29200:29200"   # gauthd (authentication)
+      - "29400:29400"   # gamedbd (database service)
+    volumes:
+      # Persist game data (character data, items, etc.)
+      - pw_gamedbd_data:/home/gamedbd
+      # Persist logs for debugging
+      - pw_logs:/home/logs
+    # Network mode: bridge (default) so mysql hostname resolves
+    networks:
+      - pw-net
+
+volumes:
+  mysql_data:
+  pw_gamedbd_data:
+  pw_logs:
+
+networks:
+  pw-net:
+    driver: bridge
